@@ -2502,6 +2502,101 @@ pub fn turn_limit(blake3_hex: &str, base: usize) {
     }
 }
 
+/// The title sizes its fog grid from the render size and ignores the volumetrics setting
+/// (`larp_game::hooks::Hooks::fog_grid`). The grid follows `volumetrics_quality` in
+/// settings.ini, read once at the start (a change in the menu waits for the next start):
+/// low half the title's grid (80x45 at a 2560x1440 render), medium the title's own (160x90),
+/// high twice as wide (320x180), ultra 8/3 as wide (427x240, `Hooks::fog_grid_wide`);
+/// `default` leaves the title's. Four times as wide (shift 1) breaks the cloud volume (its
+/// bottom rows go black). Call before the title runs, after the settings file is read.
+pub fn fog_grid(blake3_hex: &str, base: usize) {
+    let (shift, wide): (u8, bool) = match larp_hle::settings::volumetrics_quality() {
+        Some(0) => (4, false),
+        Some(2) => (2, false),
+        Some(3) => (2, true),
+        _ => return,
+    };
+    let Some(h) = larp_game::hooks::hooks(blake3_hex) else {
+        tracing::warn!("hook: none for this build (fog grid): the fog stays the title's size");
+        return;
+    };
+    let Some(l) = h.fog_grid else {
+        tracing::warn!("hook: none for this build (fog grid): the fog stays the title's size");
+        return;
+    };
+    let mut scale = 2f32.powi(3 - i32::from(shift));
+    if wide {
+        let Some(w) = h.fog_grid_wide else {
+            tracing::warn!("hook: none for this build (fog grid, ultra): the fog stays the title's size");
+            return;
+        };
+        // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+        // code runs yet; the byte is checked before it is changed.
+        if let Err(e) = unsafe { larp_loader::patch(base + w.rva, w.old, w.new) } {
+            tracing::warn!("hook: the fog grid at title+{:#x} not patched: {e}; the fog stays the title's size", w.rva);
+            return;
+        }
+        scale *= 4.0 / 3.0;
+    }
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet; the byte is checked before it is changed.
+    match unsafe { larp_loader::patch(base + l.rva, l.old, &[shift]) } {
+        Ok(()) => tracing::info!("hook: the fog grid made {scale:.2}x as wide (title+{:#x}, shift {shift})", l.rva),
+        Err(e) => tracing::warn!("hook: the fog grid at title+{:#x} not patched: {e}", l.rva),
+    }
+}
+
+/// The fog's table of settings by quality is read with a quality no setting reaches (the
+/// title's own stays at medium; `larp_game::hooks::Hooks::fog_table`). `volumetrics_lighting_quality`
+/// in settings.ini picks the entry (low 0 to ultra 3) from the start; `default` leaves the
+/// title's. Low is the title's entry 0, which is cut short, so its missing fields are filled in
+/// first (`larp_game::hooks::Hooks::fog_table_low`). Call before the title runs, after the
+/// settings file is read.
+pub fn fog_table(blake3_hex: &str, base: usize) {
+    let entry: u8 = match larp_hle::settings::volumetrics_lighting_quality() {
+        Some(n @ 0..=3) => n as u8,
+        _ => return,
+    };
+    let Some(h) = larp_game::hooks::hooks(blake3_hex) else {
+        tracing::warn!("hook: none for this build (fog table): the fog stays at the title's quality");
+        return;
+    };
+    let Some(l) = h.fog_table else {
+        tracing::warn!("hook: none for this build (fog table): the fog stays at the title's quality");
+        return;
+    };
+    if entry == 0 {
+        // Entry 0 has its lighting switched off (zero flags and sample counts), so a read of
+        // it alone leaves the fog's lighting broken: give it entry 1's. Every piece is checked
+        // before any is written, so the table is either filled in whole or left alone.
+        let low = h.fog_table_low.unwrap_or(&[]);
+        // SAFETY: the image is mapped at `base`; these are reads of its data.
+        let all_there = !low.is_empty()
+            && low.iter().all(|p| unsafe { std::slice::from_raw_parts((base + p.rva) as *const u8, p.old.len()) } == p.old);
+        if !all_there {
+            tracing::warn!("hook: the fog table's low entry is not as expected: the fog stays at the title's quality");
+            return;
+        }
+        for p in low {
+            // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no
+            // title code runs yet; the bytes are checked before they are changed.
+            if let Err(e) = unsafe { larp_loader::patch(base + p.rva, p.old, p.new) } {
+                tracing::warn!("hook: the fog table's low entry at title+{:#x} not filled in: {e}", p.rva);
+            }
+        }
+        tracing::info!("hook: the fog table's low entry filled in from medium's lighting ({} pieces)", low.len());
+    }
+    let mut new = [0u8; 11];
+    new.copy_from_slice(l.new);
+    new[1] = entry;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title
+    // code runs yet; the bytes are checked before they are changed.
+    match unsafe { larp_loader::patch(base + l.rva, l.old, &new) } {
+        Ok(()) => tracing::info!("hook: the fog reads entry {entry} of its table of qualities (title+{:#x})", l.rva),
+        Err(e) => tracing::warn!("hook: the fog table at title+{:#x} not patched: {e}", l.rva),
+    }
+}
+
 /// Mip streaming's decisions as they were, for the diagnostics counts
 /// (`larp_gpu::texevents::mips`): add entry, eligible, lower caps,
 /// records' expiry, handle release, record init, owner band (the swap-in's

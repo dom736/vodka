@@ -569,6 +569,24 @@ fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
     });
 }
 
+/// The quality the settings file asks for the volumetrics (0 low to 3 ultra), or `None` for
+/// `default`. Known from [`load`] on; the fog grid is sized once, at the title's start.
+pub fn volumetrics_quality() -> Option<usize> {
+    quality_wanted("volumetrics_quality")
+}
+
+/// The quality the settings file asks for the volumetric lighting (0 low to 3 ultra), or `None`
+/// for `default`. Known from [`load`] on.
+pub fn volumetrics_lighting_quality() -> Option<usize> {
+    quality_wanted("volumetrics_lighting_quality")
+}
+
+fn quality_wanted(key: &str) -> Option<usize> {
+    let guard = state();
+    let o = guard.as_ref()?.opts.iter().find(|o| o.def.key == key)?;
+    o.wanted
+}
+
 /// The output size this run asks for (the environment's); `None` where the
 /// title keeps its own saved one. Known from [`load`] on.
 pub fn output_size() -> Option<(u32, u32)> {

@@ -1258,6 +1258,31 @@ pub struct Hooks {
     /// upscaler/FG ghosting and character breakup. NOPed so fast turns keep
     /// accurate motion vectors.
     pub turn_limit: Option<Load>,
+    /// The size of the fog (volumetric froxel) grid. The title makes it in the function at
+    /// title+0x1ED_D8F0 from the render size, with no read of the volumetrics setting:
+    /// `((ceil4(3 * size / 8) / 2) + 2) / 3`, so 2560x1440 gives 160x90 (depth 68). The `3` of
+    /// `vpsrad xmm0, xmm0, 3` (`C5 F9 72 E0 03`) is the shift of that `/ 8`; its last byte is
+    /// the `Load` (a shift of 2 doubles the grid; 1, four times as wide, breaks the 512-deep cloud
+    /// volume, whose bottom rows go black, so it is not used).
+    pub fog_grid: Option<Load>,
+    /// The `3 *` of that size is `vpaddd xmm1, xmm0, xmm0; vpaddd xmm0, xmm0, xmm1`
+    /// (`C5 F9 FE C1` the second): its `F9` (`xmm0 + xmm1`) becomes `F1` (`xmm1 + xmm1`), which
+    /// makes it `4 *`. With a shift of 2 the grid is 8/3 as wide (427x240 at a 2560x1440 render),
+    /// between the shift's steps.
+    pub fog_grid_wide: Option<Load>,
+    /// The fog's table of settings by quality (4 entries of 0x100 bytes at title+0x6B4_D760: the
+    /// tile size of its grids, its sample counts, its factors) is read through the function at
+    /// title+0x545_1E10, which clamps the quality it is given (the fog object's, a field no
+    /// setting reaches; its global at title+0x6B4_DEF4 starts at 1) to 0..=3 and returns the
+    /// entry. Its first eleven bytes (`cmp ecx, 3; mov eax, 3; cmovl eax, ecx`) become
+    /// `mov eax, quality` and nops, which makes every reader take the entry asked for.
+    pub fog_table: Option<Load>,
+    /// The title's entry 0 of that table (title+0x6B4_D760, low) has the fog's lighting
+    /// switched off: its flag at +0x10, its bytes from +0xBC to +0xEF (flags, sample counts and
+    /// distances) are zero and its count at +0xF8 is 3, where entries 1 to 3 have 1, those
+    /// fields set, and 5. Each piece is entry 0's bytes (`old`) and entry 1's (`new`); entry 0
+    /// keeps its own sizes and factors. Only written when entry 0 is asked for.
+    pub fog_table_low: Option<&'static [Load]>,
     pub weather: Option<Weather>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
@@ -2001,6 +2026,27 @@ const HOOKS: &[Hooks] = &[Hooks {
         view_state: 0x507_3C20,
         view_mode_at: 0x98,
     }),
+    fog_grid: Some(Load { rva: 0x1EE_D9E3, old: &[0x03], new: &[0x03] }),
+    fog_grid_wide: Some(Load { rva: 0x1EE_D9CE, old: &[0xF9], new: &[0xF1] }),
+    fog_table: Some(Load {
+        rva: 0x545_1E10,
+        old: &[0x83, 0xF9, 0x03, 0xB8, 0x03, 0x00, 0x00, 0x00, 0x0F, 0x4C, 0xC1],
+        new: &[0xB8, 0x00, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90],
+    }),
+    fog_table_low: Some(&[
+        Load { rva: 0x6B4_D770, old: &[0x00], new: &[0x01] },
+        Load {
+            rva: 0x6B4_D81C,
+            old: &[0; 0x34],
+            new: &[
+                0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+                0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x48, 0x42, 0x00, 0x00, 0x48, 0x42, 0x00, 0x00, 0x48, 0x42, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00,
+            ],
+        },
+        Load { rva: 0x6B4_D858, old: &[0x03], new: &[0x05] },
+    ]),
     // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
     weather: Some(Weather {
